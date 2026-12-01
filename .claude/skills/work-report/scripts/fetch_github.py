@@ -22,7 +22,7 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 
@@ -82,7 +82,11 @@ def main():
         sys.exit('No GitHub org. Pass --org or set "github_org" in %s (see config.example.json).' % cfg_path)
     tz = ZoneInfo(args.tz or cfg.get("timezone") or "America/New_York")
 
-    rng = "%s..%s" % (args.since, args.until)
+    # Search date qualifiers are UTC days, so local-evening activity on the last day lands on the
+    # next UTC day. Pad the search by a day each side; commits and reviews are then filtered by
+    # local date below.
+    pad = timedelta(days=1)
+    rng = "%s..%s" % (date.fromisoformat(args.since) - pad, date.fromisoformat(args.until) + pad)
     since_key = (int(args.since[:4]), int(args.since[5:7]), int(args.since[8:10]))
     until_key = (int(args.until[:4]), int(args.until[5:7]), int(args.until[8:10]))
 
