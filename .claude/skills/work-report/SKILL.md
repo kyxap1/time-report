@@ -90,7 +90,9 @@ It reads the org + timezone from `config.json`, searches PRs the user authored i
 **reviewed** (including other people's PRs) to pull the actual review state (approved / changes
 requested / commented) and date from each review. It shifts every timestamp to the configured
 zone and emits JSON with per-PR dates, a top-level `reviews` list, and a `by_date` index of what
-happened each local day (`kind: "commit"` or `kind: "review"`). If `gh` is not authenticated it
+happened each local day: `commit`, `review` (the user's verdict on someone else's PR), `comment`
+(the user's comments on someone else's PR), `review_received` (feedback others left on the user's
+PR, per reviewer) and `reply` (the user's answers on their own PR). If `gh` is not authenticated it
 exits with a message — in that case use the GitHub MCP tools instead: `search_pull_requests` with
 `author:<user> org:<github_org> created:.. / merged:.. / updated:..` for authored PRs, and
 `reviewed-by:<user> org:<github_org> updated:..` for reviewed PRs, then `pull_request_read` method

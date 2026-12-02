@@ -9,6 +9,10 @@ evening in US Eastern), so the conversion is done once, here, deterministically.
 Reviews left on OTHER people's PRs are gathered separately from authored PRs (`--reviewed-by`
 in the search, then `pulls/{number}/reviews` for the actual state/date) so the report can say
 "reviewed and approved" / "reviewed and requested changes" instead of missing that work entirely.
+PRs the user only commented on (`--commenter`) are included too, with per-day comment counts.
+
+On the user's own PRs, feedback from others (`review_received`, per reviewer) and the user's
+replies (`reply`) are counted per local day, so time spent answering review is visible.
 
 Org and timezone come from `config.json` next to the skill (see config.example.json);
 override with --org / --tz. Usage:
@@ -59,6 +63,31 @@ def ymd(mdy):
     return (y, m, d)
 
 
+def pr_comments(repo, number):
+    """(login, created_at) for every inline comment, conversation comment and review verdict/body.
+
+    Bot reviewers (Copilot etc.) are kept: answering their feedback is the user's work too. Bot
+    conversation comments are dropped: those are link-backs and status posts (issue-tracker
+    and CI bots), not feedback that asks for changes.
+    Review containers with no body and a COMMENTED state are skipped: their inline comments are
+    already counted, so including them would double-count one round of feedback.
+    """
+    # ponytail: first 100 per endpoint only; paginate if a PR ever carries more
+    out = []
+    for path in ("pulls/%d/comments", "issues/%d/comments"):
+        for c in gh_json(["api", ("repos/%s/" + path + "?per_page=100") % (repo, number)]):
+            login = c["user"]["login"]
+            if path.startswith("issues") and login.endswith("[bot]"):
+                continue
+            out.append((login, c["created_at"]))
+    for r in gh_json(["api", "repos/%s/pulls/%d/reviews?per_page=100" % (repo, number)]):
+        if not r.get("submitted_at") or r.get("state") == "PENDING":
+            continue
+        if r.get("body") or r.get("state") in ("APPROVED", "CHANGES_REQUESTED"):
+            out.append((r["user"]["login"], r["submitted_at"]))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--since", required=True, help="inclusive local start, YYYY-MM-DD")
@@ -87,6 +116,9 @@ def main():
     # local date below.
     pad = timedelta(days=1)
     rng = "%s..%s" % (date.fromisoformat(args.since) - pad, date.fromisoformat(args.until) + pad)
+    # "updated" is open-ended: a PR touched in the window and again later has its updatedAt past
+    # the window, and a closed range would drop it from a retroactive run.
+    updated_since = ">=%s" % (date.fromisoformat(args.since) - pad)
     since_key = (int(args.since[:4]), int(args.since[5:7]), int(args.since[8:10]))
     until_key = (int(args.until[:4]), int(args.until[5:7]), int(args.until[8:10]))
 
@@ -100,7 +132,7 @@ def main():
     fields = "repository,number,title,url,state,createdAt,closedAt,isDraft"
     base = ["search", "prs", "--author", author, "--owner", org, "--limit", "200", "--json", fields]
     seen = {}
-    for date_flag, val in (("--created", rng), ("--merged-at", rng), ("--updated", rng)):
+    for date_flag, val in (("--created", rng), ("--merged-at", rng), ("--updated", updated_since)):
         try:
             items = gh_json(base + [date_flag, val])
         except RuntimeError as e:
@@ -134,23 +166,50 @@ def main():
             "state": it.get("state"), "draft": it.get("isDraft", False),
             "created_local": created, "merged_local": merged, "commit_days": commit_days,
         })
+        pr_ref = {"repo": repo, "number": number, "title": it.get("title"), "url": it.get("url")}
         for day, n in commit_days.items():
-            by_date.setdefault(day, []).append(
-                {"kind": "commit", "repo": repo, "number": number, "title": it.get("title"),
-                 "url": it.get("url"), "commits": n})
+            by_date.setdefault(day, []).append(dict(pr_ref, kind="commit", commits=n))
 
-    # PRs the user reviewed, including other people's PRs (a distinct signal from
+        # Feedback received on the user's own PR and the user's replies to it: answering review
+        # is real time that commits alone don't show.
+        try:
+            received, replies = {}, {}
+            for login, ts in pr_comments(repo, number):
+                day = ny_date(ts, tz)
+                if not (since_key <= ymd(day) <= until_key):
+                    continue
+                if login == author:
+                    replies[day] = replies.get(day, 0) + 1
+                else:
+                    received.setdefault(day, {}).setdefault(login, 0)
+                    received[day][login] += 1
+            for day, who in received.items():
+                for login, n in who.items():
+                    by_date.setdefault(day, []).append(dict(pr_ref, kind="review_received", reviewer=login, comments=n))
+            for day, n in replies.items():
+                by_date.setdefault(day, []).append(dict(pr_ref, kind="reply", comments=n))
+        except RuntimeError as e:
+            print("warning: comments for %s#%d failed: %s" % (repo, number, e), file=sys.stderr)
+        time.sleep(0.5)
+
+    # Other people's PRs the user reviewed or only commented on (a distinct signal from
     # authored work: "reviewed and approved" / "reviewed and requested changes").
     review_fields = "repository,number,title,url,author"
-    review_base = ["search", "prs", "--reviewed-by", author, "--owner", org, "--limit", "200", "--json", review_fields]
-    try:
-        reviewed_items = gh_json(review_base + ["--updated", rng])
-    except RuntimeError as e:
-        print("warning: reviewed-by search failed: %s" % e, file=sys.stderr)
-        reviewed_items = []
+    others = {}
+    for flag in ("--reviewed-by", "--commenter"):
+        try:
+            items = gh_json(["search", "prs", flag, author, "--owner", org, "--limit", "200",
+                             "--json", review_fields, "--updated", updated_since])
+        except RuntimeError as e:
+            print("warning: %s search failed: %s" % (flag, e), file=sys.stderr)
+            continue
+        for it in items:
+            repo = it["repository"].get("nameWithOwner") or ("%s/%s" % (org, it["repository"]["name"]))
+            others[(repo, it["number"])] = it
+        time.sleep(1)
 
     reviews_out = []
-    for it in reviewed_items:
+    for it in others.values():
         repo = it["repository"].get("nameWithOwner") or ("%s/%s" % (org, it["repository"]["name"]))
         number = it["number"]
         pr_author = (it.get("author") or {}).get("login")
@@ -177,6 +236,19 @@ def main():
             }
             reviews_out.append(dict(entry, date=day))
             by_date.setdefault(day, []).append(dict(entry, kind="review"))
+
+        try:
+            mine = {}
+            for login, ts in pr_comments(repo, number):
+                day = ny_date(ts, tz)
+                if login == author and since_key <= ymd(day) <= until_key:
+                    mine[day] = mine.get(day, 0) + 1
+            for day, n in mine.items():
+                by_date.setdefault(day, []).append(
+                    {"repo": repo, "number": number, "title": it.get("title"), "url": it.get("url"),
+                     "pr_author": pr_author, "kind": "comment", "comments": n})
+        except RuntimeError as e:
+            print("warning: comments for %s#%d failed: %s" % (repo, number, e), file=sys.stderr)
 
     out = {
         "author": author, "org": org, "tz": str(tz), "range": [args.since, args.until],

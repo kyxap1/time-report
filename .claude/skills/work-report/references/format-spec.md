@@ -97,6 +97,14 @@ instead of a bare "reviewed":
 - Changes requested: `- reviewed https://github.com/your-org/service-b/pull/231 and requested changes`
 - Comment-only review (no approve/request-changes state): `- reviewed https://github.com/your-org/service-b/pull/231`
 
+**Answering review on your own PR is work, not "continued".** When `by_date` shows
+`review_received` on one of the user's PRs and that day (or the next) has commits or `reply`
+entries on the same PR, the commits are the response to that review: write
+`- addressed Sam's review on https://github.com/your-org/service-a/pull/482`, not
+`- continued ...`. Name the reviewer. Several rounds from different people on one day are one
+bullet each when they are different PRs, one bullet naming both when it is the same PR. Heavy
+review days are real hours — weigh the `comments` counts when estimating.
+
 Name the PR author when it adds context (`- reviewed and approved Sam's fix for .../pull/231`).
 Skip reviews of bot-authored or fully automated PRs (release bots, dependency-bump bots) — approving
 those isn't review work worth reporting.
